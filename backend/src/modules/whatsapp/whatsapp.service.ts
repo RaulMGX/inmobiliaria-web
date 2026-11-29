@@ -23,6 +23,9 @@ import type {
 } from './dto/whatsapp.dto';
 
 const MINUTOS_LIMITE_RESPUESTA = 15;
+/** Silencio del cliente (tras la última respuesta de la IA) antes de asignar
+ *  la conversación a un asesor para seguimiento telefónico. */
+const MINUTOS_SIN_RESPUESTA_CLIENTE = 60;
 const MENSAJES_CONTEXTO_IA = 12;
 
 const USUARIO_SISTEMA: JwtPayload = {
@@ -499,6 +502,23 @@ export class WhatsappService {
     mensajeActual: string | null,
     campanaNombre: string | null = null,
   ) {
+    if (this.esSolicitudFotosVideos(mensajeActual)) {
+      await this.enviarYRegistrar(
+        empresa,
+        conversacion,
+        telefono,
+        'Claro, te pasaré con un asesor para que pueda compartirte fotos y videos de la propiedad.',
+        'IA',
+      );
+      await this.transferirAAsesor(
+        empresa,
+        conversacion,
+        'El cliente solicita fotos o videos de una propiedad.',
+        mensajeActual?.trim() || null,
+      );
+      return;
+    }
+
     const [historial, activos] = await Promise.all([
       this.obtenerHistorial(conversacion.id),
       this.obtenerCatalogoActivos(),
@@ -594,6 +614,12 @@ export class WhatsappService {
 
   private esConsultaUbicacion(mensaje: string | null): boolean {
     return /ubicaci[oó]n|d[oó]nde\s+(?:queda|est[aá]|se\s+ubica)|direcci[oó]n|mapa|c[oó]mo\s+llego/i.test(
+      String(mensaje ?? ''),
+    );
+  }
+
+  private esSolicitudFotosVideos(mensaje: string | null): boolean {
+    return /\b(?:fotos?|fotograf[ií]as?|im[aá]genes?|videos?|v[ií]deos?)\b/i.test(
       String(mensaje ?? ''),
     );
   }
@@ -907,6 +933,19 @@ export class WhatsappService {
       },
     });
 
+    // El caso completo pasa al asesor: se marca como dueño del cliente (si aún
+    // no tenía) y de sus oportunidades activas, para que ningún otro asesor lo vea.
+    if (conversacion.clienteId) {
+      await this.prisma.cliente.updateMany({
+        where: { id: conversacion.clienteId, asesorId: null },
+        data: { asesorId },
+      });
+      await this.prisma.pipelineComercial.updateMany({
+        where: { clienteId: conversacion.clienteId, active: true, deletedAt: null },
+        data: { asesorId },
+      });
+    }
+
     const titulo = `Conversación asignada: ${conversacion.waContactName ?? conversacion.waContactPhone}`;
     const mensaje = [motivo, resumen].filter(Boolean).join(' | ') || null;
     await this.prisma.notificacion.upsert({
@@ -1007,6 +1046,74 @@ export class WhatsappService {
     return vencidas.length;
   }
 
+  /**
+   * Endpoint para cron externo: asigna a un asesor las conversaciones donde la IA
+   * ya respondió y el cliente dejó de contestar (más de MINUTOS_SIN_RESPUESTA_CLIENTE),
+   * para que el asesor realice la llamada y consulta de seguimiento.
+   */
+  async asignarConversacionesSinRespuesta() {
+    const empresas: any[] = await this.prisma.empresa.findMany({
+      where: { active: true, deletedAt: null },
+      select: { id: true },
+    });
+
+    let asignadas = 0;
+    for (const empresa of empresas) {
+      asignadas += await this.conScope(empresa.id, () => this.asignarSinRespuestaEmpresa(empresa.id));
+    }
+    return { asignadas };
+  }
+
+  private async asignarSinRespuestaEmpresa(empresaId: string): Promise<number> {
+    const empresa: EmpresaWa | null = await this.prisma.empresa.findFirst({
+      where: { id: empresaId },
+      select: { id: true, nombre: true, waPhoneNumberId: true, waActivo: true },
+    });
+    if (!empresa) return 0;
+
+    const limite = new Date(Date.now() - MINUTOS_SIN_RESPUESTA_CLIENTE * 60 * 1000);
+    const candidatas: any[] = await this.prisma.conversacionWhatsapp.findMany({
+      where: {
+        active: true,
+        deletedAt: null,
+        estado: 'ATENCION_IA',
+        modoAtencion: 'IA',
+        iaActiva: true,
+        asesorId: null,
+        ultimaActividad: { lt: limite },
+      },
+      select: {
+        id: true,
+        waContactName: true,
+        waContactPhone: true,
+        clienteId: true,
+        asesorId: true,
+        resumenComercial: true,
+      },
+    });
+    if (!candidatas.length) return 0;
+
+    let asignadas = 0;
+    for (const conversacion of candidatas) {
+      // Solo si el último mensaje fue de la IA: el cliente dejó de responder.
+      const ultimo = await this.prisma.mensajeWhatsapp.findFirst({
+        where: { conversacionId: conversacion.id, active: true, deletedAt: null },
+        orderBy: { createdAt: 'desc' },
+        select: { remitenteTipo: true },
+      });
+      if (ultimo?.remitenteTipo !== 'IA') continue;
+
+      const asignacion = await this.transferirAAsesor(
+        empresa,
+        conversacion,
+        'Seguimiento: el cliente no respondió en 1 hora.',
+        conversacion.resumenComercial ?? null,
+      );
+      if (asignacion) asignadas++;
+    }
+    return asignadas;
+  }
+
   // ===================================================================
   // Bandeja (inbox)
   // ===================================================================
@@ -1033,18 +1140,10 @@ export class WhatsappService {
         : {}),
     };
 
-    // Un asesor ve sus conversaciones y todas las que necesitan atención humana
-    // (PENDIENTE_ASESOR / ATENCION_HUMANA), aunque estén asignadas a otro asesor.
-    // Así cualquier asesor puede atender una conversación pendiente.
+    // Aislamiento estricto: un asesor solo ve las conversaciones asignadas a él.
+    // El administrador ve todas.
     if (user.rolNombre === 'ASESOR') {
-      where.AND = [
-        {
-          OR: [
-            { asesorId: user.sub },
-            { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } },
-          ],
-        },
-      ];
+      where.asesorId = user.sub;
     }
 
     const [data, total] = await this.prisma.$transaction([
@@ -1079,9 +1178,7 @@ export class WhatsappService {
         empresaId,
         active: true,
         deletedAt: null,
-        ...(user.rolNombre === 'ASESOR'
-          ? { OR: [{ asesorId: user.sub }, { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } }] }
-          : {}),
+        ...(user.rolNombre === 'ASESOR' ? { asesorId: user.sub } : {}),
       },
       include: {
         cliente: { select: { id: true, nombres: true, apellidos: true, celular: true, correo: true } },
@@ -1168,9 +1265,7 @@ export class WhatsappService {
         empresaId,
         active: true,
         deletedAt: null,
-        ...(user.rolNombre === 'ASESOR'
-          ? { OR: [{ asesorId: user.sub }, { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } }] }
-          : {}),
+        ...(user.rolNombre === 'ASESOR' ? { asesorId: user.sub } : {}),
       },
     });
     if (!conversacion) throw new NotFoundException('Conversación no encontrada.');
@@ -1197,7 +1292,7 @@ export class WhatsappService {
     captionRaw: string,
   ) {
     if (!['ADMIN', 'ASESOR'].includes(user.rolNombre)) {
-      throw new ForbiddenException('Solo un asesor o administrador puede enviar imágenes y videos.');
+      throw new ForbiddenException('Solo un administrador o asesor puede enviar imágenes y videos.');
     }
 
     const maxImagen = 5 * 1024 * 1024;
@@ -1247,14 +1342,7 @@ export class WhatsappService {
         empresaId,
         active: true,
         deletedAt: null,
-        ...(user.rolNombre === 'ASESOR'
-          ? {
-              OR: [
-                { asesorId: user.sub },
-                { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } },
-              ],
-            }
-          : {}),
+        ...(user.rolNombre === 'ASESOR' ? { asesorId: user.sub } : {}),
       },
     });
     if (!conversacion) throw new NotFoundException('Conversación no encontrada.');
@@ -1501,14 +1589,7 @@ export class WhatsappService {
         empresaId,
         active: true,
         deletedAt: null,
-        ...(user.rolNombre === 'ASESOR'
-          ? {
-              OR: [
-                { asesorId: user.sub },
-                { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } },
-              ],
-            }
-          : {}),
+        ...(user.rolNombre === 'ASESOR' ? { asesorId: user.sub } : {}),
       },
     });
     if (!conversacion) throw new NotFoundException('Conversación no encontrada.');
@@ -1546,6 +1627,9 @@ export class WhatsappService {
     let fileName: string | null = null;
 
     if (headerFormat === 'IMAGE' || headerFormat === 'VIDEO') {
+      if (!['ADMIN', 'ASESOR'].includes(user.rolNombre)) {
+        throw new ForbiddenException('Solo un administrador o asesor puede enviar plantillas con imágenes o videos.');
+      }
       if (!file) {
         throw new BadRequestException(
           headerFormat === 'IMAGE'
@@ -1666,9 +1750,7 @@ export class WhatsappService {
         empresaId,
         active: true,
         deletedAt: null,
-        ...(user.rolNombre === 'ASESOR'
-          ? { OR: [{ asesorId: user.sub }, { estado: { in: ['PENDIENTE_ASESOR', 'ATENCION_HUMANA'] } }] }
-          : {}),
+        ...(user.rolNombre === 'ASESOR' ? { asesorId: user.sub } : {}),
       },
     });
     if (!conversacion) throw new NotFoundException('Conversación no encontrada.');

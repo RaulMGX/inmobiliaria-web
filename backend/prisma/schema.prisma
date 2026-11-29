@@ -319,6 +319,7 @@ model Usuario {
   refreshToken String? @map("refresh_token") @db.VarChar(500)
   empresa    Empresa   @relation(fields: [empresaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   pipelines  PipelineComercial[]
+  clientesAsignados Cliente[]
   rol        Rol       @relation(fields: [rolId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   reservas   Reserva[]
   seguimientos SeguimientoAgenda[]
@@ -451,8 +452,10 @@ model Cliente {
   updatedAt           DateTime               @updatedAt @map("updated_at")
   empresaId           String                 @map("empresa_id")
   campanaId           String?                @map("campana_id")
+  asesorId            String?                @map("asesor_id")
   empresa             Empresa                @relation(fields: [empresaId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   campana             Campana?               @relation(fields: [campanaId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  asesor              Usuario?               @relation(fields: [asesorId], references: [id], onDelete: SetNull, onUpdate: Cascade)
   pipeline            PipelineComercial[]
   reservas            Reserva[]
   seguimientos        SeguimientoAgenda[]
@@ -468,6 +471,7 @@ model Cliente {
   @@unique([empresaId, tipoDocumento, numeroDocumento])
   @@index([empresaId])
   @@index([estado])
+  @@index([asesorId])
   @@index([active])
   @@index([deletedAt])
   @@index([empresaId, createdAt])

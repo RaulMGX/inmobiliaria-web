@@ -32,6 +32,13 @@ export class WhatsappCronController {
     return this.whatsappService.escalarAsignacionesVencidas();
   }
 
+  @Post('sin-respuesta')
+  @HttpCode(200)
+  sinRespuesta(@Headers('x-cron-secret') secreto?: string) {
+    this.validarSecreto(secreto);
+    return this.whatsappService.asignarConversacionesSinRespuesta();
+  }
+
   @Post('sincronizar/:empresaId')
   @HttpCode(200)
   sincronizar(@Param('empresaId') empresaId: string, @Headers('x-cron-secret') secreto?: string) {

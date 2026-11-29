@@ -88,7 +88,7 @@ export class WhatsappController {
     }),
   )
   @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Enviar una imagen o un video por WhatsApp (asesor o administrador)' })
+  @ApiOperation({ summary: 'Enviar una imagen o un video por WhatsApp (administrador o asesor)' })
   @ApiParam({ name: 'empresaId', example: 'cm123empresa' })
   @ApiParam({ name: 'id', example: 'cm123conv' })
   enviarMedio(

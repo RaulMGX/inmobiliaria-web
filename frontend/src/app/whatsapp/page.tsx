@@ -97,6 +97,7 @@ export default function WhatsAppPage() {
   const archivoInputRef = useRef<HTMLInputElement>(null);
   const archivoPlantillaRef = useRef<HTMLInputElement>(null);
   const puedeEnviarMedios = rol === 'ADMIN' || rol === 'ASESOR';
+  const puedeUsarPlantillas = rol === 'ADMIN' || rol === 'ASESOR';
   const plantillaActual = plantillasAprobadas.find(
     (plantilla) => `${plantilla.name}|${plantilla.language}` === plantillaSeleccionada,
   );
@@ -207,15 +208,26 @@ export default function WhatsAppPage() {
   };
 
   const handleAbrirPlantillas = async () => {
-    if (!empresaId || !puedeEnviarMedios) return;
+    if (!empresaId || !puedeUsarPlantillas) return;
     setError(null);
     setCargandoPlantillas(true);
     try {
       const { data } = await http.get<PlantillaMeta[]>(`/empresas/${empresaId}/whatsapp/plantillas`);
-      const aprobadas = (data || []).filter((item) => item.status === 'APPROVED');
+      const aprobadas = (data || []).filter((item) => {
+        if (item.status !== 'APPROVED') return false;
+        if (puedeEnviarMedios) return true;
+        return !item.components.some((component) =>
+          component.type.toUpperCase() === 'HEADER' &&
+          ['IMAGE', 'VIDEO'].includes(component.format?.toUpperCase() ?? ''),
+        );
+      });
       setPlantillasAprobadas(aprobadas);
       if (!aprobadas.length) {
-        setError('Todavía no hay plantillas aprobadas por Meta. Un administrador puede crearlas desde Marketing → Plantillas WhatsApp.');
+        setError(
+          puedeEnviarMedios
+            ? 'Todavía no hay plantillas aprobadas por Meta. Un administrador puede crearlas desde Marketing → Plantillas WhatsApp.'
+            : 'No hay plantillas de texto aprobadas disponibles. Solo los asesores pueden enviar plantillas con fotos o videos.',
+        );
         return;
       }
       setPlantillaSeleccionada('');
@@ -521,18 +533,20 @@ export default function WhatsAppPage() {
                 </div>
 
                 <div className="wa-composer">
+                  {puedeUsarPlantillas && (
+                    <button
+                      type="button"
+                      className="btn btn-outline-primary btn-sm text-nowrap"
+                      onClick={handleAbrirPlantillas}
+                      disabled={enviando || cargandoPlantillas || detalle.estado === 'CERRADA'}
+                      title="Enviar una plantilla aprobada por Meta"
+                    >
+                      {cargandoPlantillas ? <span className="spinner-border spinner-border-sm" /> : <i className="bi bi-card-text me-1" />}
+                      <span className="d-none d-md-inline">Plantilla</span>
+                    </button>
+                  )}
                   {puedeEnviarMedios && (
                     <>
-                      <button
-                        type="button"
-                        className="btn btn-outline-primary btn-sm text-nowrap"
-                        onClick={handleAbrirPlantillas}
-                        disabled={enviando || cargandoPlantillas || detalle.estado === 'CERRADA'}
-                        title="Enviar una plantilla aprobada por Meta"
-                      >
-                        {cargandoPlantillas ? <span className="spinner-border spinner-border-sm" /> : <i className="bi bi-card-text me-1" />}
-                        <span className="d-none d-md-inline">Plantilla</span>
-                      </button>
                       <input
                         ref={archivoInputRef}
                         type="file"
@@ -653,7 +667,7 @@ export default function WhatsAppPage() {
                       </div>
                     ))}
 
-                    {(headerActual === 'IMAGE' || headerActual === 'VIDEO') && (
+                    {puedeEnviarMedios && (headerActual === 'IMAGE' || headerActual === 'VIDEO') && (
                       <div className="mb-3">
                         <label className="form-label" htmlFor="wa-template-media">
                           {headerActual === 'IMAGE' ? 'Imagen para este cliente (JPG/PNG, máx. 5 MB)' : 'Video para este cliente (MP4, máx. 16 MB)'}

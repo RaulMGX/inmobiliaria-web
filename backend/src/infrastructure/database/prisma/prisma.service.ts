@@ -19,6 +19,7 @@ if (!process.env.NODE_OPTIONS.includes('--dns-result-order')) {
 type PrismaExtended = TPrismaClient & Record<string, any>;
 
 const MODELOS_CON_ASESOR = new Set<string>([
+  'cliente',
   'pipelineComercial',
   'visitaPropiedad',
   'reserva',
@@ -265,6 +266,12 @@ CREATE INDEX IF NOT EXISTS "pipelines_comerciales_origen_idx" ON "pipelines_come
 
 DO $$ BEGIN
   ALTER TABLE "pipelines_comerciales" ADD CONSTRAINT "pipelines_comerciales_propiedad_id_fkey" FOREIGN KEY ("propiedad_id") REFERENCES "propiedades"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+
+ALTER TABLE "clientes" ADD COLUMN IF NOT EXISTS "asesor_id" TEXT;
+CREATE INDEX IF NOT EXISTS "clientes_asesor_id_idx" ON "clientes"("asesor_id");
+DO $$ BEGIN
+  ALTER TABLE "clientes" ADD CONSTRAINT "clientes_asesor_id_fkey" FOREIGN KEY ("asesor_id") REFERENCES "usuarios"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 `;
     try {
