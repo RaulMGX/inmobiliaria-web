@@ -49,6 +49,7 @@ type PropiedadUbicacionIa = {
   referencia?: string;
   id: string;
   nombre: string;
+  descripcion?: string | null;
   direccion: string | null;
   distrito: string | null;
   ciudad: string | null;
@@ -449,6 +450,7 @@ export class WhatsappService {
           direccion: true,
           distrito: true,
           ciudad: true,
+          descripcion: true,
           latitud: true,
           longitud: true,
           proyecto: { select: { nombre: true } },
@@ -460,6 +462,7 @@ export class WhatsappService {
       referencia: `P${index + 1}`,
       id: p.id,
       nombre: p.nombre,
+      descripcion: p.descripcion,
       direccion: p.direccion,
       distrito: p.distrito,
       ciudad: p.ciudad,
@@ -486,6 +489,7 @@ export class WhatsappService {
           p.areaTotal ? `${Number(p.areaTotal)} m²` : null,
           p.habitaciones ? `${p.habitaciones} dorm.` : null,
           p.banos ? `${p.banos} baños` : null,
+          p.descripcion,
           [p.direccion, p.distrito, p.ciudad].filter(Boolean).join(', '),
         ]
           .filter(Boolean)

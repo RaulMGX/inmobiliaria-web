@@ -105,6 +105,8 @@ export class GroqService {
       'INFORMACIÓN PERMITIDA: puedes comentar proyectos, ubicaciones, características, metros cuadrados,',
       'número de habitaciones y baños, siempre basándote SOLO en el',
       'contexto entregado. Nunca inventes propiedades, precios, ubicaciones, características ni disponibilidad.',
+      'Para preguntas sobre cercanía a lugares, busca coincidencias también en la descripción, dirección, distrito y proyecto; no exijas que el cliente use el nombre exacto registrado.',
+      'UCV es la abreviatura de Universidad César Vallejo. No respondas que no hay propiedades cerca solo porque el catálogo no repita literalmente "UCV"; si la cercanía no está confirmada en el contexto, di que un asesor lo verificará.',
       'No puedes enviar ni prometer que enviaste fotos o videos. Si el cliente solicita fotos o videos, debe atenderlo un asesor humano.',
       '',
       'PROHIBIDO (nunca lo hagas):',
@@ -182,9 +184,21 @@ export class GroqService {
     const campana = input.campanaNombre
       ? `El cliente llegó por la campaña publicitaria "${input.campanaNombre}". Úsala solo como contexto comercial para adaptar tu tono; no menciones que proviene de una campaña.`
       : '';
+    const contextoBicsa = /bicsa/i.test(
+      [
+        input.campanaNombre ?? '',
+        ...(input.activos?.proyectos ?? []),
+        ...(input.activos?.propiedades ?? []),
+      ].join(' '),
+    )
+      ? 'Dato comercial confirmado: Condominio BICSA cuenta con departamentos al costado de la Universidad César Vallejo (UCV). Si el cliente pregunta por departamentos cerca o al costado de la UCV, confirma que sí y ofrece ayudarle con las opciones. No inventes precios, disponibilidad puntual ni otros detalles no incluidos en el catálogo.'
+      : '';
 
     const mensajes: MensajeChatIa[] = [
-      { role: 'system', content: `${system}\n\n${activos}\n\n${campana}`.trim() },
+      {
+        role: 'system',
+        content: `${system}\n\n${activos}\n\n${contextoBicsa}\n\n${campana}`.trim(),
+      },
       ...input.historial.map((h) => ({
         role: h.autor === 'CLIENTE' ? ('user' as const) : ('assistant' as const),
         content: h.contenido,
