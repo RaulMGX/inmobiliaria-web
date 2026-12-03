@@ -1061,19 +1061,40 @@ export class WhatsappService {
       select: { id: true },
     });
 
-    let asignadas = 0;
+    const resultado = {
+      revisadas: 0,
+      vencidas: 0,
+      asignadas: 0,
+      omitidasUltimoMensajeNoIA: 0,
+      omitidasSinMensajes: 0,
+      omitidasRespuestaReciente: 0,
+      sinAsesorDisponible: 0,
+    };
     for (const empresa of empresas) {
-      asignadas += await this.conScope(empresa.id, () => this.asignarSinRespuestaEmpresa(empresa.id));
+      const parcial = await this.conScope(empresa.id, () => this.asignarSinRespuestaEmpresa(empresa.id));
+      for (const clave of Object.keys(resultado) as (keyof typeof resultado)[]) {
+        resultado[clave] += parcial[clave];
+      }
     }
-    return { asignadas };
+    this.logger.log(`Revisión de conversaciones sin respuesta: ${JSON.stringify(resultado)}`);
+    return resultado;
   }
 
-  private async asignarSinRespuestaEmpresa(empresaId: string): Promise<number> {
+  private async asignarSinRespuestaEmpresa(empresaId: string) {
     const empresa: EmpresaWa | null = await this.prisma.empresa.findFirst({
       where: { id: empresaId },
       select: { id: true, nombre: true, waPhoneNumberId: true, waActivo: true },
     });
-    if (!empresa) return 0;
+    const resultado = {
+      revisadas: 0,
+      vencidas: 0,
+      asignadas: 0,
+      omitidasUltimoMensajeNoIA: 0,
+      omitidasSinMensajes: 0,
+      omitidasRespuestaReciente: 0,
+      sinAsesorDisponible: 0,
+    };
+    if (!empresa) return resultado;
 
     const limite = new Date(Date.now() - MINUTOS_SIN_RESPUESTA_CLIENTE * 60 * 1000);
     const candidatas: any[] = await this.prisma.conversacionWhatsapp.findMany({
@@ -1084,7 +1105,6 @@ export class WhatsappService {
         modoAtencion: 'IA',
         iaActiva: true,
         asesorId: null,
-        ultimaActividad: { lt: limite },
       },
       select: {
         id: true,
@@ -1093,29 +1113,42 @@ export class WhatsappService {
         clienteId: true,
         asesorId: true,
         resumenComercial: true,
+        mensajes: {
+          where: { active: true, deletedAt: null },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { remitenteTipo: true, createdAt: true },
+        },
       },
     });
-    if (!candidatas.length) return 0;
 
-    let asignadas = 0;
+    resultado.revisadas = candidatas.length;
     for (const conversacion of candidatas) {
-      // Solo si el último mensaje fue de la IA: el cliente dejó de responder.
-      const ultimo = await this.prisma.mensajeWhatsapp.findFirst({
-        where: { conversacionId: conversacion.id, active: true, deletedAt: null },
-        orderBy: { createdAt: 'desc' },
-        select: { remitenteTipo: true },
-      });
-      if (ultimo?.remitenteTipo !== 'IA') continue;
+      const ultimo = conversacion.mensajes[0];
+      if (!ultimo) {
+        resultado.omitidasSinMensajes++;
+        continue;
+      }
+      if (ultimo.remitenteTipo !== 'IA') {
+        resultado.omitidasUltimoMensajeNoIA++;
+        continue;
+      }
+      if (ultimo.createdAt >= limite) {
+        resultado.omitidasRespuestaReciente++;
+        continue;
+      }
 
+      resultado.vencidas++;
       const asignacion = await this.transferirAAsesor(
         empresa,
         conversacion,
         'Seguimiento: el cliente no respondió en 1 hora.',
         conversacion.resumenComercial ?? null,
       );
-      if (asignacion) asignadas++;
+      if (asignacion) resultado.asignadas++;
+      else resultado.sinAsesorDisponible++;
     }
-    return asignadas;
+    return resultado;
   }
 
   // ===================================================================
