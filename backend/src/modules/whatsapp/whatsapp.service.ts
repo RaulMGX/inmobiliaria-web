@@ -865,9 +865,13 @@ export class WhatsappService {
   }
 
   /**
-   * Elige un asesor priorizando a los que están en turno y, entre ellos, al de
-   * menor carga de conversaciones pendientes. Si nadie está en turno, usa a
-   * todos los asesores como respaldo.
+   * Asignación round-robin equitativa: prioriza a los asesores en turno y,
+   * entre ellos, elige al que tenga MENOS asignaciones acumuladas en total
+   * (no solo las pendientes). Esto garantiza que todos los asesores reciban
+   * la misma cantidad de clientes a lo largo del tiempo, sin importar qué
+   * tan rápido atiendan. En caso de empate, se usa el orden alfabético por ID
+   * para mantener determinismo. Si nadie está en turno, usa a todos los
+   * asesores como respaldo.
    */
   private async elegirAsesorConMenorCarga(): Promise<string | null> {
     const asesores: any[] = await this.prisma.usuario.findMany({
@@ -881,14 +885,17 @@ export class WhatsappService {
     const respaldo: { id: string; carga: number }[] = [];
 
     for (const a of asesores) {
+      // Round-robin: contar TODAS las asignaciones (no solo pendientes) para
+      // que el volumen total de clientes se distribuya equitativamente.
       const carga = await this.prisma.asignacionConversacion.count({
-        where: { asesorId: a.id, estado: 'PENDIENTE', active: true, deletedAt: null },
+        where: { asesorId: a.id, active: true, deletedAt: null },
       });
       (this.estaEnTurno(a, ahoraMin) ? enTurno : respaldo).push({ id: a.id, carga });
     }
 
     const candidatos = enTurno.length ? enTurno : respaldo;
-    candidatos.sort((a, b) => a.carga - b.carga);
+    // Menor carga acumulada primero; desempate determinista por ID.
+    candidatos.sort((a, b) => a.carga - b.carga || a.id.localeCompare(b.id));
     return candidatos[0]?.id ?? null;
   }
 
